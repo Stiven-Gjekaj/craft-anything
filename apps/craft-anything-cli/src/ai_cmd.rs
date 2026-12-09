@@ -649,18 +649,27 @@ pub fn ai(cli: &Cli, c: &AiCommand, f: Format) -> u8 {
     }
 }
 
-/// AI reachability checks for `doctor` (bounded; each configured backend once).
 /// The setup clients that Craft starts over ACP and gives its own MCP server in each session
 /// (#2840). Only Hermes is listed: it runs on this computer in the profile that
 /// `setup --client hermes` edits, where a static entry clashes with the server of the session.
 pub fn session_server_clients() -> Vec<String> {
-    let cfg = craft_anything_ai::AiConfig::from_settings(&craft_anything_engine::Settings::load());
+    session_server_clients_in(&craft_anything_ai::AiConfig::from_settings(&craft_anything_engine::Settings::load()))
+}
+
+/// [`session_server_clients`] for a given AI configuration.
+fn session_server_clients_in(cfg: &craft_anything_ai::AiConfig) -> Vec<String> {
     let hermes_over_acp = cfg.backends.iter().any(|b| {
-        b.config.enabled && b.config.kind == BackendKind::AgentCli && b.config.model == "hermes" && b.config.ssh_host.is_none() && b.options.acp == Some(true)
+        b.config.enabled && b.config.kind == BackendKind::AgentCli && b.config.model == "hermes" && runs_here(&b.config) && b.options.acp == Some(true)
     });
     if hermes_over_acp { vec!["hermes".into()] } else { Vec::new() }
 }
 
+/// A backend that runs on this computer, as the runtime decides: no SSH host, or a blank one.
+fn runs_here(b: &BackendConfig) -> bool {
+    b.ssh_host.as_deref().is_none_or(|h| h.trim().is_empty())
+}
+
+/// AI reachability checks for `doctor` (bounded; each configured backend once).
 pub fn doctor_checks() -> Vec<craft_anything_setup::Check> {
     use craft_anything_setup::{Check, CheckStatus};
     let Ok(engine) = make_engine(None, None) else { return Vec::new() };
@@ -677,4 +686,23 @@ pub fn doctor_checks() -> Vec<craft_anything_setup::Check> {
                 .fix(format!("Run `craft-anything-cli ai test {name}` for details.")),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An AI configuration with these backends, each an enabled local Hermes over ACP plus `extra`.
+    fn hermes(extra: Value) -> craft_anything_ai::AiConfig {
+        let mut b = json!({"name": "H", "kind": "agent_cli", "model": "hermes", "acp": true});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(json!({"backends": [b]})).unwrap()
+    }
+
+    #[test]
+    fn a_blank_ssh_host_is_a_hermes_backend_on_this_computer() {
+        assert_eq!(session_server_clients_in(&hermes(json!({}))), ["hermes"]);
+        assert_eq!(session_server_clients_in(&hermes(json!({"ssh_host": "  "}))), ["hermes"]);
+        assert!(session_server_clients_in(&hermes(json!({"ssh_host": "studio"}))).is_empty(), "a remote Hermes uses another computer's profile");
+    }
 }
