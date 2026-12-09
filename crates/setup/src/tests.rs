@@ -161,6 +161,33 @@ fn hermes_over_acp_gets_no_static_entry_and_loses_an_old_one() {
     assert_eq!(read(&cfg), theirs);
 }
 
+/// Doctor does not ask for a static entry for Hermes run over ACP, and warns when one is there
+/// beside the server Craft gives it in each session (#2840).
+#[test]
+fn doctor_warns_about_a_static_entry_for_hermes_over_acp() {
+    let fx = fixture();
+    let check = |session_server: Vec<String>| {
+        let req = DoctorRequest {
+            clients: vec!["hermes".into()],
+            cli_path: Some(fx.cli.clone()),
+            self_test: false,
+            engines: false,
+            session_server,
+            ..Default::default()
+        };
+        doctor(&fx.host, &req).checks.into_iter().find(|c| c.name == "registration:hermes").unwrap()
+    };
+    let acp = || vec!["hermes".to_string()];
+    assert_eq!(check(vec![]).status, CheckStatus::Fail, "without ACP, Hermes needs the entry");
+    assert_eq!(check(acp()).status, CheckStatus::Ok);
+
+    assert_eq!(apply(&plan(&fx.host, &req(&fx, &["hermes"])).unwrap()).status, "configured");
+    assert_eq!(check(vec![]).status, CheckStatus::Ok);
+    let clash = check(acp());
+    assert_eq!(clash.status, CheckStatus::Warn, "{clash:?}");
+    assert!(clash.remediation.as_deref().is_some_and(|r| r.contains("setup --client hermes")), "{clash:?}");
+}
+
 #[test]
 fn malformed_config_blocks_plan_and_uninstall() {
     let fx = fixture();

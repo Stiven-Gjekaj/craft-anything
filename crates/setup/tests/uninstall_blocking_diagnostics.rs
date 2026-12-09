@@ -135,7 +135,10 @@ fn uninstall_and_plan_distinguish_invalid_utf8_io_errors_and_malformed_syntax() 
     let fix = words(pa.remediation.as_deref(), &cursor_utf8);
     assert!(fix.contains("UTF-8") && fix.contains("where it is") && !fix.contains("permissions"), "{fix}");
 
-    let d_utf8 = doctor(&host_utf8, &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false });
+    let d_utf8 = doctor(
+        &host_utf8,
+        &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false, session_server: Vec::new() },
+    );
     let dc_utf8 = d_utf8.checks.iter().find(|c| c.name == "registration:cursor").expect("doctor cursor utf8 check");
     assert_eq!(dc_utf8.status, CheckStatus::Fail);
     assert_eq!(words(Some(&dc_utf8.message), &cursor_utf8), "Can't read <path>: the file is not valid UTF-8");
@@ -164,7 +167,10 @@ fn uninstall_and_plan_distinguish_invalid_utf8_io_errors_and_malformed_syntax() 
     let fix = words(p_io.actions[0].remediation.as_deref(), &cursor_dir);
     assert!(fix.contains("not a folder") && fix.contains("setup") && !fix.contains("permissions"), "{fix}");
 
-    let d_io = doctor(&host_io, &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false });
+    let d_io = doctor(
+        &host_io,
+        &DoctorRequest { clients: vec!["cursor".into()], cli_path: None, extra: Vec::new(), self_test: false, engines: false, session_server: Vec::new() },
+    );
     let dc_io = d_io.checks.iter().find(|c| c.name == "registration:cursor").expect("doctor cursor io check");
     assert_eq!(dc_io.status, CheckStatus::Fail);
     assert_eq!(words(Some(&dc_io.message), &cursor_dir), "Can't read <path>: it is a folder, not a config file");
