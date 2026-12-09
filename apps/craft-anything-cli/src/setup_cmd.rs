@@ -81,17 +81,17 @@ pub fn setup(a: &SetupArgs, f: Format) -> u8 {
         Ok(c) => c,
         Err(e) => return fail(&e, f),
     };
-    let req = PlanRequest {
-        clients: a.clients.clone(),
-        all_detected: a.all_detected,
-        command,
-        include_skill: !a.no_skill,
-        session_server: crate::ai_cmd::session_server_clients(),
-    };
-    let plan = match craft_anything_setup::plan(&host, &req) {
+    let hermes = crate::ai_cmd::hermes_profile();
+    let req =
+        PlanRequest { clients: a.clients.clone(), all_detected: a.all_detected, command, include_skill: !a.no_skill, session_server: hermes.session_server };
+    let mut plan = match craft_anything_setup::plan(&host, &req) {
         Ok(p) => p,
         Err(e) => return fail(&e, f),
     };
+    if let Some(why) = hermes.conflict.filter(|_| plan.actions.iter().any(|a| a.client == "hermes")) {
+        eprintln!("warning: {why}");
+        plan.notes.push(why);
+    }
     let status = if plan.blocked {
         "blocked"
     } else if a.dry_run {
@@ -147,12 +147,15 @@ pub fn setup(a: &SetupArgs, f: Format) -> u8 {
 
 pub fn doctor(a: &DoctorArgs, f: Format) -> u8 {
     let host = Host::current();
-    let req = DoctorRequest {
-        clients: a.clients.clone(),
-        extra: crate::ai_cmd::doctor_checks(),
-        session_server: crate::ai_cmd::session_server_clients(),
-        ..DoctorRequest::default()
-    };
+    let hermes = crate::ai_cmd::hermes_profile();
+    let mut extra = crate::ai_cmd::doctor_checks();
+    if let Some(why) = hermes.conflict {
+        extra.push(
+            craft_anything_setup::Check::new("ai:hermes-profile", CheckStatus::Warn, why)
+                .fix("Use one mode for the Hermes AIs of this profile, or give them different profiles with -p in their arguments."),
+        );
+    }
+    let req = DoctorRequest { clients: a.clients.clone(), extra, session_server: hermes.session_server, ..DoctorRequest::default() };
     let report = craft_anything_setup::doctor(&host, &req);
     if human(f) {
         for c in &report.checks {
