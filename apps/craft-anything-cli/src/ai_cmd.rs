@@ -668,9 +668,10 @@ pub fn hermes_profile() -> HermesProfile {
     let host = Host::current();
     let mut no_override = host.clone();
     no_override.env.remove("HERMES_HOME");
-    let (Some(here), Some(root)) = (folder(&host), folder(&no_override)) else {
+    let (Some(here), Some(native)) = (folder(&host), folder(&no_override)) else {
         return HermesProfile { session_server: Vec::new(), conflict: None };
     };
+    let root = hermes_root(&here, &native, host.env.contains_key("HERMES_HOME"));
     hermes_profile_in(&craft_anything_ai::AiConfig::from_settings(&craft_anything_engine::Settings::load()), &here, &root)
 }
 
@@ -718,6 +719,21 @@ fn hermes_home_of(args: &[String], here: &Path, root: &Path) -> PathBuf {
         None => here.to_path_buf(),
         Some("default") => root.to_path_buf(),
         Some(name) => root.join("profiles").join(name),
+    }
+}
+
+/// The Hermes root that holds the default profile and `profiles/`, as Hermes finds it (v0.23 and
+/// v1.0, `hermes_constants.get_default_hermes_root`): the platform folder (`native`) unless
+/// `HERMES_HOME` is set outside it. Then it is the folder above a `profiles` parent, or
+/// `HERMES_HOME` itself.
+fn hermes_root(here: &Path, native: &Path, home_set: bool) -> PathBuf {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if !home_set || real(here).starts_with(real(native)) {
+        return native.to_path_buf();
+    }
+    match here.parent() {
+        Some(parent) if parent.file_name().is_some_and(|n| n == "profiles") => parent.parent().unwrap_or(parent).to_path_buf(),
+        _ => here.to_path_buf(),
     }
 }
 
@@ -793,6 +809,21 @@ mod tests {
         let work = Path::new(ROOT).join("profiles").join("work");
         let named = hermes_profile_in(&ais(&[("Live", true, json!(["--profile=work"])), ("Batch", false, json!(["-p", "work"]))]), &work, Path::new(ROOT));
         assert!(named.conflict.is_some_and(|w| w.contains("work")));
+    }
+
+    /// With `HERMES_HOME` outside the platform folder, Hermes's root and so `-p default` is that
+    /// folder (or the one above its `profiles` parent): a one-shot AI there keeps the entry.
+    #[test]
+    fn an_explicit_default_profile_follows_a_custom_hermes_home() {
+        let native = Path::new(ROOT);
+        let custom = Path::new("/opt/data");
+        assert_eq!(hermes_root(custom, native, true), custom);
+        assert_eq!(hermes_root(&custom.join("profiles").join("work"), native, true), custom);
+        assert_eq!(hermes_root(&native.join("profiles").join("work"), native, true), native);
+        assert_eq!(hermes_root(custom, native, false), native);
+        let ai = ais(&[("Live", true, json!([])), ("Batch", false, json!(["-p", "default"]))]);
+        let at_custom = hermes_profile_in(&ai, custom, &hermes_root(custom, native, true));
+        assert!(at_custom.session_server.is_empty() && at_custom.conflict.is_some(), "the one-shot AI uses this profile too");
     }
 
     /// Each profile is decided by the AIs that use it (#2862 review): an ACP AI on another profile
