@@ -161,6 +161,22 @@ fn hermes_over_acp_gets_no_static_entry_and_loses_an_old_one() {
     assert_eq!(read(&cfg), theirs);
 }
 
+/// An entry that reads as ours but can't be cut out in place (an escaped key) blocks setup for
+/// Hermes over ACP, with a fix to do by hand, instead of a success that leaves it there.
+#[test]
+fn hermes_over_acp_blocks_on_an_entry_it_cannot_remove() {
+    let fx = fixture();
+    let cfg = fx.host.home.join(".hermes/config.yaml");
+    let escaped = format!("mcp_servers:\n  \"\\x63raft-anything\":\n    command: {:?}\n    args: [\"mcp\"]\n", fx.cli.display().to_string());
+    std::fs::write(&cfg, &escaped).unwrap();
+    let p = plan(&fx.host, &PlanRequest { session_server: vec!["hermes".into()], ..req(&fx, &["hermes"]) }).unwrap();
+    assert!(p.blocked, "{:?}", p.actions);
+    assert_eq!(p.actions[0].action, ActionKind::Invalid);
+    assert!(p.actions[0].remediation.as_deref().is_some_and(|r| r.contains("by hand")), "{:?}", p.actions);
+    assert_eq!(apply(&p).status, "blocked");
+    assert_eq!(read(&cfg), escaped);
+}
+
 /// Doctor does not ask for a static entry for Hermes run over ACP, and warns when one is there
 /// beside the server Craft gives it in each session (#2840).
 #[test]

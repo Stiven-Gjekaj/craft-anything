@@ -277,7 +277,12 @@ fn inspect_session_client(c: &Client) -> Action {
             a.old_text = Some(text);
             a.new_text = Some(new);
         }
-        Ok(None) => a.old_text = Some(text),
+        // The entry reads as ours but can't be cut out in place (an escaped key, say).
+        Ok(None) => {
+            a.action = ActionKind::Invalid;
+            a.reason = Some(format!("The static \"{SERVER_NAME}\" entry in {} can't be removed in place.", c.config.display()));
+            a.remediation = Some(format!("Remove the \"{SERVER_NAME}\" entry from {} by hand, then run setup again.", c.config.display()));
+        }
         Err(e) => {
             a.action = ActionKind::Invalid;
             a.reason = Some(format!("Can't remove the static \"{SERVER_NAME}\" entry from {}: {e}", c.config.display()));
