@@ -86,7 +86,7 @@ pub fn setup(a: &SetupArgs, f: Format) -> u8 {
         all_detected: a.all_detected,
         command,
         include_skill: !a.no_skill,
-        session_server: Vec::new(),
+        session_server: crate::ai_cmd::session_server_clients(),
     };
     let plan = match craft_anything_setup::plan(&host, &req) {
         Ok(p) => p,
@@ -147,7 +147,12 @@ pub fn setup(a: &SetupArgs, f: Format) -> u8 {
 
 pub fn doctor(a: &DoctorArgs, f: Format) -> u8 {
     let host = Host::current();
-    let req = DoctorRequest { clients: a.clients.clone(), extra: crate::ai_cmd::doctor_checks(), ..DoctorRequest::default() };
+    let req = DoctorRequest {
+        clients: a.clients.clone(),
+        extra: crate::ai_cmd::doctor_checks(),
+        session_server: crate::ai_cmd::session_server_clients(),
+        ..DoctorRequest::default()
+    };
     let report = craft_anything_setup::doctor(&host, &req);
     if human(f) {
         for c in &report.checks {

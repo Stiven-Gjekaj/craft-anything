@@ -650,6 +650,17 @@ pub fn ai(cli: &Cli, c: &AiCommand, f: Format) -> u8 {
 }
 
 /// AI reachability checks for `doctor` (bounded; each configured backend once).
+/// The setup clients that Craft starts over ACP and gives its own MCP server in each session
+/// (#2840). Only Hermes is listed: it runs on this computer in the profile that
+/// `setup --client hermes` edits, where a static entry clashes with the server of the session.
+pub fn session_server_clients() -> Vec<String> {
+    let cfg = craft_anything_ai::AiConfig::from_settings(&craft_anything_engine::Settings::load());
+    let hermes_over_acp = cfg.backends.iter().any(|b| {
+        b.config.enabled && b.config.kind == BackendKind::AgentCli && b.config.model == "hermes" && b.config.ssh_host.is_none() && b.options.acp == Some(true)
+    });
+    if hermes_over_acp { vec!["hermes".into()] } else { Vec::new() }
+}
+
 pub fn doctor_checks() -> Vec<craft_anything_setup::Check> {
     use craft_anything_setup::{Check, CheckStatus};
     let Ok(engine) = make_engine(None, None) else { return Vec::new() };

@@ -577,3 +577,38 @@ fn uninstall_text_shows_why_a_client_blocks_it_and_the_fix() {
     }
     assert_eq!(std::fs::read(cursor.join("mcp.json")).unwrap(), [0xffu8, 0xfe, 0x00]);
 }
+
+/// `setup --client hermes` writes no static server when a Craft Hermes backend runs over ACP, and
+/// removes the entry that an older setup wrote: Craft gives Hermes its server in each session (#2840).
+#[test]
+fn setup_gives_hermes_over_acp_no_static_server() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let hermes = home.path().join("HERMES_HOME");
+    std::fs::create_dir_all(&hermes).unwrap();
+    let yaml = hermes.join("config.yaml");
+    std::fs::write(&yaml, "mcp_servers:\n  other:\n    command: other-server\n").unwrap();
+    let setup = || {
+        let mut p = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
+            .args(["setup", "--client", "hermes", "--yes", "--no-skill"])
+            .env("CRAFT_ANYTHING_CONFIG_DIR", &config)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
+        // Every client location the host reads from the environment stays inside the temporary home.
+        for k in craft_anything_setup::clients::ENV_KEYS {
+            p = p.env(k, home.path().join(k));
+        }
+        p.timeout(Duration::from_secs(60)).run().unwrap()
+    };
+
+    let out = setup();
+    assert!(out.success, "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(std::fs::read_to_string(&yaml).unwrap().contains("craft-anything-cli"), "one-shot Hermes needs the static entry");
+
+    std::fs::write(config.join("config.toml"), "[[ai.backends]]\nname = \"Hermes\"\nkind = \"agent_cli\"\nmodel = \"hermes\"\nacp = true\n").unwrap();
+    let out = setup();
+    assert!(out.success, "{}", String::from_utf8_lossy(&out.stdout));
+    let after = std::fs::read_to_string(&yaml).unwrap();
+    assert!(!after.contains("craft-anything") && after.contains("other-server"), "{after}");
+}
