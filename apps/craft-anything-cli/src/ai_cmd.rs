@@ -703,7 +703,8 @@ fn hermes_profile_in(cfg: &craft_anything_ai::AiConfig, here: &Path, root: &Path
 
 /// The Hermes profile folder that an AI's arguments pick, as Hermes resolves it: `-p NAME`,
 /// `--profile NAME` or `--profile=NAME` is `root/profiles/NAME` (`default` is `root`), and no
-/// profile argument is the folder that the process inherits (`here`).
+/// profile argument is the folder that the process inherits (`here`). Hermes trims the name and
+/// makes it lowercase first (`hermes_cli.profiles.normalize_profile_name`), so `-p DEFAULT` is `root`.
 fn hermes_home_of(args: &[String], here: &Path, root: &Path) -> PathBuf {
     let mut it = args.iter();
     let picked = loop {
@@ -715,11 +716,8 @@ fn hermes_home_of(args: &[String], here: &Path, root: &Path) -> PathBuf {
             break Some(v);
         }
     };
-    match picked {
-        None => here.to_path_buf(),
-        Some("default") => root.to_path_buf(),
-        Some(name) => root.join("profiles").join(name),
-    }
+    let Some(name) = picked.map(|n| n.trim().to_lowercase()) else { return here.to_path_buf() };
+    if name == "default" { root.to_path_buf() } else { root.join("profiles").join(name) }
 }
 
 /// The Hermes root that holds the default profile and `profiles/`, as Hermes finds it (v0.23 and
@@ -823,6 +821,21 @@ mod tests {
         assert_eq!(hermes_root(custom, native, false), native);
         let ai = ais(&[("Live", true, json!([])), ("Batch", false, json!(["-p", "default"]))]);
         let at_custom = hermes_profile_in(&ai, custom, &hermes_root(custom, native, true));
+        assert!(at_custom.session_server.is_empty() && at_custom.conflict.is_some(), "the one-shot AI uses this profile too");
+    }
+
+    /// Hermes trims the profile name and makes it lowercase (#2862 review): `-p DEFAULT` is the
+    /// root, and `--profile=" Work "` is `profiles/work`.
+    #[test]
+    fn a_profile_name_is_trimmed_and_made_lowercase() {
+        let custom = Path::new("/opt/data");
+        let root = hermes_root(custom, Path::new(ROOT), true);
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(hermes_home_of(&args(&["-p", "DEFAULT"]), custom, &root), custom);
+        assert_eq!(hermes_home_of(&args(&["--profile= Work "]), custom, &root), custom.join("profiles").join("work"));
+        assert_eq!(hermes_home_of(&args(&["-p", "work"]), custom, &root), custom.join("profiles").join("work"));
+        let ai = ais(&[("Live", true, json!([])), ("Batch", false, json!(["-p", "DEFAULT"]))]);
+        let at_custom = hermes_profile_in(&ai, custom, &root);
         assert!(at_custom.session_server.is_empty() && at_custom.conflict.is_some(), "the one-shot AI uses this profile too");
     }
 
