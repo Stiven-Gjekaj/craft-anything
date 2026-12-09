@@ -40,6 +40,7 @@ fn req(fx: &Fx, clients: &[&str]) -> PlanRequest {
         all_detected: clients.is_empty(),
         command: vec![fx.cli.display().to_string(), "mcp".into()],
         include_skill: true,
+        session_server: Vec::new(),
     }
 }
 
@@ -125,6 +126,39 @@ fn full_setup_preserves_comments_backs_up_and_is_idempotent() {
     assert_eq!(hermes, HERMES);
     assert!(!h.join(".agents/skills/craft-anything/SKILL.md").exists());
     assert_eq!(uninstall(&fx.host).status, "nothing_to_remove");
+}
+
+/// Hermes run over ACP gets our server from Craft in each session, and a static entry hides it
+/// behind a server that does not connect there (#2840). Setup adds no entry, removes one it wrote
+/// before, keeps the other servers and comments, and still installs the skill.
+#[test]
+fn hermes_over_acp_gets_no_static_entry_and_loses_an_old_one() {
+    let fx = fixture();
+    let h = &fx.host.home;
+    let cfg = h.join(".hermes/config.yaml");
+    let acp = |fx: &Fx| PlanRequest { session_server: vec!["hermes".into()], ..req(fx, &["hermes"]) };
+
+    let p = plan(&fx.host, &acp(&fx)).unwrap();
+    assert_eq!(p.actions[0].action, ActionKind::AlreadyCurrent, "{:?}", p.actions);
+    assert_eq!(apply(&p).status, "configured", "the skill is still installed");
+    assert_eq!(read(&cfg), HERMES, "no static entry is added");
+    assert!(h.join(".hermes/skills/craft-anything/SKILL.md").exists());
+
+    // An entry that an older setup wrote is removed.
+    assert_eq!(apply(&plan(&fx.host, &req(&fx, &["hermes"])).unwrap()).status, "configured");
+    assert!(read(&cfg).contains("craft-anything-cli"));
+    let p = plan(&fx.host, &acp(&fx)).unwrap();
+    assert_eq!(p.actions[0].action, ActionKind::Update, "{:?}", p.actions);
+    assert_eq!(apply(&p).status, "configured");
+    let hermes = read(&cfg);
+    assert!(!hermes.contains("craft-anything") && hermes.contains("# friend") && hermes.contains("other-server"), "{hermes}");
+    assert_eq!(plan(&fx.host, &acp(&fx)).unwrap().change_count(), 0);
+
+    // An entry of another program under our name is left alone.
+    let theirs = format!("{HERMES}  craft-anything:\n    command: npx\n");
+    std::fs::write(&cfg, &theirs).unwrap();
+    assert_eq!(apply(&plan(&fx.host, &acp(&fx)).unwrap()).status, "unchanged");
+    assert_eq!(read(&cfg), theirs);
 }
 
 #[test]

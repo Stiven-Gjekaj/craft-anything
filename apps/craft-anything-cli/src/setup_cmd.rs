@@ -81,7 +81,13 @@ pub fn setup(a: &SetupArgs, f: Format) -> u8 {
         Ok(c) => c,
         Err(e) => return fail(&e, f),
     };
-    let req = PlanRequest { clients: a.clients.clone(), all_detected: a.all_detected, command, include_skill: !a.no_skill };
+    let req = PlanRequest {
+        clients: a.clients.clone(),
+        all_detected: a.all_detected,
+        command,
+        include_skill: !a.no_skill,
+        session_server: Vec::new(),
+    };
     let plan = match craft_anything_setup::plan(&host, &req) {
         Ok(p) => p,
         Err(e) => return fail(&e, f),
