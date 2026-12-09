@@ -8,6 +8,7 @@ use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, BackendEntry, BackendK
 use craft_anything_evidence::ToolError;
 use serde_json::{Value, json};
 use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -651,45 +652,61 @@ pub fn ai(cli: &Cli, c: &AiCommand, f: Format) -> u8 {
 
 /// What Craft's Hermes AIs need from the Hermes profile that `setup --client hermes` edits (#2840).
 pub struct HermesProfile {
-    /// `["hermes"]` when Craft runs Hermes over ACP and gives it our server in each session.
+    /// `["hermes"]` when only Hermes AIs over ACP use that profile: Craft gives them our server in
+    /// each session, so the profile needs no static entry.
     pub session_server: Vec<String>,
-    /// Set when one profile has a Hermes AI over ACP and a one-shot one: the one-shot AI needs the
+    /// Set when that profile has a Hermes AI over ACP and a one-shot one: the one-shot AI needs the
     /// static entry, so setup keeps it and says why.
     pub conflict: Option<String>,
 }
 
-/// [`HermesProfile`] for the saved AI configuration.
+/// [`HermesProfile`] for the saved AI configuration and the profile folder that setup edits.
 pub fn hermes_profile() -> HermesProfile {
-    hermes_profile_in(&craft_anything_ai::AiConfig::from_settings(&craft_anything_engine::Settings::load()))
+    use craft_anything_setup::Host;
+    let folder =
+        |host: &Host| craft_anything_setup::clients(host).into_iter().find(|c| c.id == "hermes").and_then(|c| c.config.parent().map(Path::to_path_buf));
+    let host = Host::current();
+    let mut no_override = host.clone();
+    no_override.env.remove("HERMES_HOME");
+    let (Some(here), Some(root)) = (folder(&host), folder(&no_override)) else {
+        return HermesProfile { session_server: Vec::new(), conflict: None };
+    };
+    hermes_profile_in(&craft_anything_ai::AiConfig::from_settings(&craft_anything_engine::Settings::load()), &here, &root)
 }
 
-/// [`hermes_profile`] for a given AI configuration. Hermes runs local AIs only on this computer,
-/// and both modes pass the AI's arguments, so `-p`/`--profile` there picks the profile.
-fn hermes_profile_in(cfg: &craft_anything_ai::AiConfig) -> HermesProfile {
-    let hermes: Vec<(&str, Option<&str>, bool)> = cfg
+/// [`hermes_profile`] for a given AI configuration. `here` is the profile folder that setup edits
+/// and `root` the default profile's folder. Each local Hermes AI counts only for the folder that
+/// its arguments pick ([`hermes_home_of`]); both modes pass those arguments.
+fn hermes_profile_in(cfg: &craft_anything_ai::AiConfig, here: &Path, root: &Path) -> HermesProfile {
+    let users: Vec<(&str, bool)> = cfg
         .backends
         .iter()
         .filter(|b| b.config.enabled && b.config.kind == BackendKind::AgentCli && b.config.model == "hermes" && runs_here(&b.config))
-        .map(|b| (b.config.name.as_str(), hermes_profile_arg(&b.options.args), b.options.acp == Some(true)))
+        .filter(|b| same_folder(&hermes_home_of(&b.options.args, here, root), here))
+        .map(|b| (b.config.name.as_str(), b.options.acp == Some(true)))
         .collect();
-    let clash = hermes.iter().filter(|h| h.2).find_map(|acp| hermes.iter().find(|one| !one.2 && one.1 == acp.1).map(|one| (acp, one)));
-    if let Some(((acp, profile, _), (one_shot, _, _))) = clash {
-        let conflict = format!(
-            "The Hermes AIs \"{acp}\" (ACP) and \"{one_shot}\" (one-shot) use the same Hermes profile ({}). The one-shot AI needs the static \"craft-anything\" server, and the ACP sessions clash with it, so setup keeps it.",
-            profile.unwrap_or("default")
-        );
-        return HermesProfile { session_server: Vec::new(), conflict: Some(conflict) };
+    let acp = users.iter().find(|u| u.1).map(|u| u.0);
+    let one_shot = users.iter().find(|u| !u.1).map(|u| u.0);
+    match (acp, one_shot) {
+        (Some(acp), Some(one_shot)) => {
+            let conflict = format!(
+                "The Hermes AIs \"{acp}\" (ACP) and \"{one_shot}\" (one-shot) use the Hermes profile at {}. The one-shot AI needs the static \"craft-anything\" server, and the ACP sessions clash with it, so setup keeps it.",
+                here.display()
+            );
+            HermesProfile { session_server: Vec::new(), conflict: Some(conflict) }
+        }
+        (Some(_), None) => HermesProfile { session_server: vec!["hermes".into()], conflict: None },
+        _ => HermesProfile { session_server: Vec::new(), conflict: None },
     }
-    let session_server = if hermes.iter().any(|h| h.2) { vec!["hermes".into()] } else { Vec::new() };
-    HermesProfile { session_server, conflict: None }
 }
 
-/// The profile that Hermes arguments pick (`-p NAME`, `--profile NAME`, `--profile=NAME`); `None`
-/// is the default profile.
-fn hermes_profile_arg(args: &[String]) -> Option<&str> {
+/// The Hermes profile folder that an AI's arguments pick, as Hermes resolves it: `-p NAME`,
+/// `--profile NAME` or `--profile=NAME` is `root/profiles/NAME` (`default` is `root`), and no
+/// profile argument is the folder that the process inherits (`here`).
+fn hermes_home_of(args: &[String], here: &Path, root: &Path) -> PathBuf {
     let mut it = args.iter();
     let picked = loop {
-        let a = it.next()?;
+        let Some(a) = it.next() else { break None };
         if a == "-p" || a == "--profile" {
             break it.next().map(String::as_str);
         }
@@ -697,7 +714,16 @@ fn hermes_profile_arg(args: &[String]) -> Option<&str> {
             break Some(v);
         }
     };
-    picked.filter(|p| *p != "default")
+    match picked {
+        None => here.to_path_buf(),
+        Some("default") => root.to_path_buf(),
+        Some(name) => root.join("profiles").join(name),
+    }
+}
+
+/// Whether two paths name one folder (through links where both exist).
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// A backend that runs on this computer, as the runtime decides: no SSH host, or a blank one.
@@ -728,38 +754,56 @@ pub fn doctor_checks() -> Vec<craft_anything_setup::Check> {
 mod tests {
     use super::*;
 
-    /// An AI configuration with these backends, each an enabled local Hermes over ACP plus `extra`.
+    const ROOT: &str = "/h/.hermes";
+
+    /// An AI configuration with one enabled local Hermes over ACP plus `extra`.
     fn hermes(extra: Value) -> craft_anything_ai::AiConfig {
         let mut b = json!({"name": "H", "kind": "agent_cli", "model": "hermes", "acp": true});
         b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(json!({"backends": [b]})).unwrap()
     }
 
+    /// The decision for the default profile.
+    fn at_default(cfg: &craft_anything_ai::AiConfig) -> HermesProfile {
+        hermes_profile_in(cfg, Path::new(ROOT), Path::new(ROOT))
+    }
+
+    /// Hermes AIs given as (name, ACP on, arguments).
+    fn ais(list: &[(&str, bool, Value)]) -> craft_anything_ai::AiConfig {
+        let backends: Vec<Value> =
+            list.iter().map(|(name, acp, args)| json!({"name": name, "kind": "agent_cli", "model": "hermes", "acp": acp, "args": args})).collect();
+        serde_json::from_value(json!({ "backends": backends })).unwrap()
+    }
+
     #[test]
     fn a_blank_ssh_host_is_a_hermes_backend_on_this_computer() {
-        assert_eq!(hermes_profile_in(&hermes(json!({}))).session_server, ["hermes"]);
-        assert_eq!(hermes_profile_in(&hermes(json!({"ssh_host": "  "}))).session_server, ["hermes"]);
-        assert!(hermes_profile_in(&hermes(json!({"ssh_host": "studio"}))).session_server.is_empty(), "a remote Hermes uses another computer's profile");
+        assert_eq!(at_default(&hermes(json!({}))).session_server, ["hermes"]);
+        assert_eq!(at_default(&hermes(json!({"ssh_host": "  "}))).session_server, ["hermes"]);
+        assert!(at_default(&hermes(json!({"ssh_host": "studio"}))).session_server.is_empty(), "a remote Hermes uses another computer's profile");
     }
 
     /// A one-shot Hermes needs the static entry that clashes with an ACP Hermes on the same
-    /// profile: setup keeps it and names both AIs. On different profiles there is no clash.
+    /// profile: setup keeps it and names both AIs.
     #[test]
     fn hermes_over_acp_and_one_shot_on_one_profile_keep_the_entry() {
-        let two = |acp_args: Value, one_shot_args: Value| -> craft_anything_ai::AiConfig {
-            serde_json::from_value(json!({"backends": [
-                {"name": "Live", "kind": "agent_cli", "model": "hermes", "acp": true, "args": acp_args},
-                {"name": "Batch", "kind": "agent_cli", "model": "hermes", "args": one_shot_args},
-            ]}))
-            .unwrap()
-        };
-        let same = hermes_profile_in(&two(json!([]), json!(["-p", "default"])));
+        let same = at_default(&ais(&[("Live", true, json!([])), ("Batch", false, json!(["-p", "default"]))]));
         assert!(same.session_server.is_empty());
         let why = same.conflict.unwrap();
-        assert!(why.contains("\"Live\"") && why.contains("\"Batch\"") && why.contains("(default)"), "{why}");
-        let named = hermes_profile_in(&two(json!(["--profile=work"]), json!(["-p", "work"])));
-        assert!(named.conflict.is_some_and(|w| w.contains("(work)")));
-        let apart = hermes_profile_in(&two(json!(["-p", "work"]), json!([])));
-        assert_eq!((apart.session_server, apart.conflict), (vec!["hermes".to_string()], None));
+        assert!(why.contains("\"Live\"") && why.contains("\"Batch\"") && why.contains(ROOT), "{why}");
+        let work = Path::new(ROOT).join("profiles").join("work");
+        let named = hermes_profile_in(&ais(&[("Live", true, json!(["--profile=work"])), ("Batch", false, json!(["-p", "work"]))]), &work, Path::new(ROOT));
+        assert!(named.conflict.is_some_and(|w| w.contains("work")));
+    }
+
+    /// Each profile is decided by the AIs that use it (#2862 review): an ACP AI on another profile
+    /// takes no entry from a one-shot AI here, and a clash there keeps no entry here.
+    #[test]
+    fn each_hermes_profile_is_decided_by_its_own_ais() {
+        let acp_on_work = at_default(&ais(&[("Live", true, json!(["-p", "work"])), ("Batch", false, json!([]))]));
+        assert_eq!((acp_on_work.session_server.len(), acp_on_work.conflict), (0, None), "the default profile keeps its entry");
+        let clash_on_work = at_default(&ais(&[("Live", true, json!(["-p", "work"])), ("Batch", false, json!(["-p", "work"])), ("Here", true, json!([]))]));
+        assert_eq!((clash_on_work.session_server, clash_on_work.conflict), (vec!["hermes".to_string()], None), "the default profile loses its entry");
+        assert!(at_default(&ais(&[("Batch", false, json!([]))])).session_server.is_empty());
+        assert!(at_default(&ais(&[])).session_server.is_empty());
     }
 }
