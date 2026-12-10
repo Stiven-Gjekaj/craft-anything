@@ -591,7 +591,7 @@ fn setup_gives_hermes_over_acp_no_static_server() {
     std::fs::write(&yaml, "mcp_servers:\n  other:\n    command: other-server\n").unwrap();
     let setup = || {
         let mut p = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
-            .args(["setup", "--client", "hermes", "--yes", "--no-skill"])
+            .args(["setup", "--client", "hermes", "--yes", "--no-skill", "--format", "text"])
             .env("CRAFT_ANYTHING_CONFIG_DIR", &config)
             .env("HOME", home.path())
             .env("USERPROFILE", home.path());
@@ -611,6 +611,8 @@ fn setup_gives_hermes_over_acp_no_static_server() {
     assert!(out.success, "{}", String::from_utf8_lossy(&out.stdout));
     let after = std::fs::read_to_string(&yaml).unwrap();
     assert!(!after.contains("craft-anything") && after.contains("other-server"), "{after}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("own server in each ACP session") && text.contains("so it is removed"), "the text output says why: {text}");
 }
 
 /// With a Hermes AI over ACP and a one-shot one on the same profile, setup keeps the static entry

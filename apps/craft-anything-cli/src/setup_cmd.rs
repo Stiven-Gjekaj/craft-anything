@@ -134,6 +134,11 @@ pub fn setup(a: &SetupArgs, f: Format) -> u8 {
                 v["client"].as_str().unwrap_or_default(),
                 v["error"].as_str().unwrap_or_default()
             ));
+            // The planned reason says why the file changed, as the plan text does.
+            let client = v["client"].as_str().unwrap_or_default();
+            if let Some(r) = plan.actions.iter().find(|a| a.client == client).and_then(|a| a.reason.as_deref()) {
+                out(&format!("    {r}"));
+            }
         }
         out(&format!("status: {}", report.status));
         if !report.restart.is_empty() {
