@@ -3111,6 +3111,26 @@ mod tests {
         }
     }
 
+    /// While the window is hidden, eframe runs only `App::logic`: a queued build still starts
+    /// when the one before it ends.
+    #[test]
+    fn a_queued_build_starts_while_the_window_is_hidden() {
+        let d = tempfile::tempdir().unwrap();
+        let a = Workspace::create(d.path(), "Alpha", "Make Alpha", TargetRef::None).unwrap();
+        let b = Workspace::create(d.path(), "Beta", "Make Beta", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.runs.start(&app.hub, a.clone(), RunOptions::default()).unwrap();
+        app.runs.start(&app.hub, b.clone(), RunOptions::default()).unwrap();
+        assert!(!runs.started().contains(&b.root), "Beta waits for Alpha");
+        runs.finish(&a.root);
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| eframe::App::logic(&mut app, ctx, &mut frame));
+        assert!(runs.started().contains(&b.root), "Beta starts with no ui pass");
+        app.runs.stop_all();
+    }
+
     #[test]
     fn pausing_a_queued_follow_up_does_not_restore_it_when_reopened() {
         for previous_run in [false, true] {

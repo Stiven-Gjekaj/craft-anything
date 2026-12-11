@@ -696,6 +696,9 @@ pub struct CraftApp {
     /// Whether a text field had keyboard focus as the last frame ended. egui lets go of focus on
     /// Esc as a frame begins, before [`Self::shortcuts`] runs, so that frame can't ask (#2434).
     text_was_focused: bool,
+    /// Whether [`Self::background`] ran in this frame's `App::logic`, so the frame's
+    /// [`Self::tick`] doesn't run it again.
+    background_done: bool,
     /// Distinguish repeated error occurrences without changing the persisted toast representation.
     pub(crate) toast_error_revision: u64,
     settings_dirty: bool,
@@ -850,6 +853,7 @@ impl CraftApp {
             ghidra: Default::default(),
             toast_at: Vec::new(),
             text_was_focused: false,
+            background_done: false,
             toast_error_revision: 0,
             settings_dirty: false,
             save_due: None,
@@ -2491,13 +2495,12 @@ impl CraftApp {
             theme::apply(ctx, want);
             self.applied_theme = Some(want);
         }
-        self.take_finished_jobs();
         if let Some(url) = self.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
-        guard("conversation", || self.poll_conversation());
-        guard("rebuild", || self.poll_run());
-        guard("pins", || self.poll_pins(ctx));
+        if !std::mem::take(&mut self.background_done) {
+            self.background(ctx);
+        }
         // Back from another window: projects may have been added, moved or removed meanwhile.
         if !self.headless && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
             self.refresh_projects();
@@ -2510,19 +2513,14 @@ impl CraftApp {
             self.refresh_side_panel();
         }
         self.read_facts(ctx);
-        self.flush_settings(ctx);
         // A build asked something while the window is behind others: flash it in the taskbar.
         if std::mem::take(&mut self.attention) && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
         self.refresh_view();
         // A busy session needs another snapshot attempt even when the workbench is empty.
-        // A conversation and jobs are checked on a timer; runs repaint the window themselves
-        // (`RunOptions::wake`), so only a slow check covers them.
-        if self.view_dirty || self.conversation.as_ref().is_some_and(|c| c.is_busy()) || self.jobs.busy() {
+        if self.view_dirty {
             ctx.request_repaint_after(Duration::from_millis(100));
-        } else if self.runs.any_busy() {
-            ctx.request_repaint_after(Duration::from_secs(1));
         }
         // Dropped pictures go to the prompt box on Make or a project (videos too, on a project);
         // anything else opens.
@@ -2537,6 +2535,27 @@ impl CraftApp {
                     self.open_path_with(p, self.state.screen != Screen::Workbench);
                 }
             }
+        }
+    }
+
+    /// The work that draws nothing and reads no input: finished jobs, the conversation, builds
+    /// (a queued one starts as another ends), pins, saving settings and the update worker. It
+    /// runs in `App::logic`, so it goes on while the window is hidden, when eframe skips
+    /// `App::ui`.
+    pub fn background(&mut self, ctx: &egui::Context) {
+        self.take_finished_jobs();
+        guard("conversation", || self.poll_conversation());
+        guard("rebuild", || self.poll_run());
+        guard("pins", || self.poll_pins(ctx));
+        self.flush_settings(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.updates.poll(ctx);
+        // A conversation and jobs are checked on a timer; runs repaint the window themselves
+        // (`RunOptions::wake`), so only a slow check covers them.
+        if self.conversation.as_ref().is_some_and(|c| c.is_busy()) || self.jobs.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.runs.any_busy() {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
@@ -2852,6 +2871,11 @@ pub fn guard_ui(ui: &mut egui::Ui, what: &str, f: impl FnOnce(&mut egui::Ui)) {
 }
 
 impl eframe::App for CraftApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background(ctx);
+        self.background_done = true;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // This frame is being built, so the ones before it have been shown.
         if let Some(f) = self.first_frames.as_mut() {
