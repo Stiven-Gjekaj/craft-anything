@@ -11,6 +11,7 @@ pub mod activity_box;
 pub mod approvals;
 pub mod builders;
 pub mod chat;
+mod closing;
 pub mod demo;
 pub mod detect_tabs;
 pub mod engine_ui;
@@ -1474,7 +1475,7 @@ impl CraftApp {
                 }
                 if widgets::secondary(ui, None, "Restart").clicked() {
                     match craft_anything_platform::process::start_another_copy() {
-                        Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Ok(_) => closing::quit(ctx),
                         Err(e) => self.toast(e.message, true),
                     }
                 }
@@ -2864,6 +2865,9 @@ impl eframe::App for CraftApp {
                 ui.ctx().request_repaint();
             }
         }
+        // macOS: the close button hides the app, which keeps running in the Dock.
+        #[cfg(target_os = "macos")]
+        closing::keep_running(ui.ctx(), craft_anything_platform::window::hide_this_app);
         self.show(ui);
     }
 

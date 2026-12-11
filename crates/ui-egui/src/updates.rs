@@ -137,7 +137,7 @@ impl Updates {
             _ => {}
         }
         if self.restart.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::closing::quit(ctx);
         } else if self.installing && ctx.input(|i| i.viewport().close_requested()) {
             // The platform helper may be replacing files. Keep this process alive until it finishes.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
