@@ -3121,6 +3121,24 @@ mod tests {
         assert!(!app.safe_to_install(), "the creation isn't finished");
     }
 
+    /// A build's question asks for attention while the window is hidden, when only `App::logic`
+    /// runs, but not while the window is in front.
+    #[test]
+    fn a_question_asks_for_attention_while_the_window_is_hidden() {
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut asked = |app: &mut CraftApp, focused: bool| {
+            app.attention = true;
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+            let output = ctx.run_logic(&input, |ctx| eframe::App::logic(app, ctx, &mut frame));
+            output.viewport_commands.values().flatten().any(|c| matches!(c, egui::ViewportCommand::RequestUserAttention(_)))
+        };
+        assert!(asked(&mut app, false), "a hidden window asks for attention");
+        assert!(!asked(&mut app, true), "a window in front doesn't");
+    }
+
     /// While the window is hidden, eframe runs only `App::logic`: a queued build still starts
     /// when the one before it ends.
     #[test]

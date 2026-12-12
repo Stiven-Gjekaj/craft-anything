@@ -2513,10 +2513,6 @@ impl CraftApp {
             self.refresh_side_panel();
         }
         self.read_facts(ctx);
-        // A build asked something while the window is behind others: flash it in the taskbar.
-        if std::mem::take(&mut self.attention) && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-        }
         self.refresh_view();
         // A busy session needs another snapshot attempt even when the workbench is empty.
         if self.view_dirty {
@@ -2539,13 +2535,19 @@ impl CraftApp {
     }
 
     /// The work that draws nothing and reads no input: finished jobs, the conversation, builds
-    /// (a queued one starts as another ends), pins, saving settings and the update worker. It
+    /// (a queued one starts as another ends, and a question asks for attention), pins, saving
+    /// settings and the update worker. It
     /// runs in `App::logic`, so it goes on while the window is hidden, when eframe skips
     /// `App::ui`.
     pub fn background(&mut self, ctx: &egui::Context) {
         self.take_finished_jobs();
         guard("conversation", || self.poll_conversation());
         guard("rebuild", || self.poll_run());
+        // A build asked something while the window is behind others or hidden: flash it in the
+        // taskbar, or bounce it in the Dock.
+        if std::mem::take(&mut self.attention) && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
         guard("pins", || self.poll_pins(ctx));
         self.flush_settings(ctx);
         #[cfg(not(target_arch = "wasm32"))]
