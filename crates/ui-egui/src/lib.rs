@@ -2561,7 +2561,8 @@ impl CraftApp {
 
     /// Whether an update may install now: it closes the app, so not while work is running or
     /// unsaved, nor while a sign-in window is open (its job is invisible, and closing would lose
-    /// the sign-in before the browser profile is saved).
+    /// the sign-in before the browser profile is saved), nor while a project is being created (its
+    /// job is invisible too, and its build would start and then stop as the app closes).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn safe_to_install(&self) -> bool {
         !self.jobs.busy()
@@ -2571,6 +2572,7 @@ impl CraftApp {
             && self.save_due.is_none()
             && self.saving.is_none()
             && self.signing_in.is_none()
+            && self.creating.is_none()
     }
 
     /// Draw the whole interface.

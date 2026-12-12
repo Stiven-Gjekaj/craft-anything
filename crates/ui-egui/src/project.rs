@@ -3111,6 +3111,16 @@ mod tests {
         }
     }
 
+    /// A project being created starts its build when its job ends, so an update doesn't install
+    /// (and close the app) until then.
+    #[test]
+    fn an_update_waits_for_a_project_being_created() {
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        assert!(app.safe_to_install());
+        app.creating = Some(1);
+        assert!(!app.safe_to_install(), "the creation isn't finished");
+    }
+
     /// While the window is hidden, eframe runs only `App::logic`: a queued build still starts
     /// when the one before it ends.
     #[test]
