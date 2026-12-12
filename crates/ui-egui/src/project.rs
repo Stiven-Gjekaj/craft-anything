@@ -240,9 +240,19 @@ impl CraftApp {
         }
     }
 
+    /// Whether an update is installing. It closes the app, so no build starts meanwhile: each one
+    /// waits in the queue (`RunSet::set_held`), and starts if the update fails.
+    pub(crate) fn installing_update(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.updates.installing();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     /// Start a run, or queue it when as many as Settings allows are already building.
     fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
         self.runs.set_limit(self.settings.build.parallel);
+        self.runs.set_held(self.installing_update());
         // Cleared even when the start fails, so an error card never shows an earlier run's use,
         // but not for a second start of a project already building, which is turned down.
         if !self.runs.is_running(&ws.root) && self.runs.position(&ws.root).is_none() {
@@ -269,7 +279,11 @@ impl CraftApp {
             }
             Ok(Started::Queued { .. }) => {
                 self.remember_queued_user(&ws.root);
-                self.toast(tr("Another build is working, so this one waits its turn."), false);
+                if self.installing_update() {
+                    self.toast(tr("An update is installing, so this build waits until it's done."), false);
+                } else {
+                    self.toast(tr("Another build is working, so this one waits its turn."), false);
+                }
             }
             Err(e) => self.state.feed.push(FeedItem::Error { message: e.message, remediation: e.remediation, log: None }),
         }
@@ -544,6 +558,7 @@ impl CraftApp {
         }
         self.conversation_jobs.language = Some(language);
         self.runs.set_limit(self.settings.build.parallel);
+        self.runs.set_held(self.installing_update());
         let mut events = std::mem::take(&mut self.conversation_jobs.bookkeeping);
         let already_displayed = events.len();
         events.extend(self.runs.poll(&self.hub));
@@ -3119,6 +3134,47 @@ mod tests {
         assert!(app.safe_to_install());
         app.creating = Some(1);
         assert!(!app.safe_to_install(), "the creation isn't finished");
+    }
+
+    /// An update closes the app, so no build starts while it installs, whatever starts it (here a
+    /// message whose pictures a hidden job copied). The build waits, and starts if the update
+    /// fails.
+    #[test]
+    fn a_build_waits_while_an_update_installs() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Alpha", "Make Alpha", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(ws.clone());
+        settle_conversation(&mut app);
+        let ctx = egui::Context::default();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        app.updates.install_using(&ctx, move || {
+            let _ = wait.recv();
+            Err("the download failed".into())
+        });
+        let root = ws.root.clone();
+        app.jobs
+            .spawn("Attach pictures", false, move |_| Ok(Done::Attached { root, text: "Add a title".into(), attachments: Vec::new(), files: Ok(Vec::new()) }));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut pass = |app: &mut CraftApp| {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| eframe::App::logic(app, ctx, &mut frame));
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.runs.position(&ws.root).is_none() && std::time::Instant::now() < deadline {
+            pass(&mut app);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.runs.position(&ws.root).is_some(), "the message's build waits in the queue");
+        assert!(runs.started().is_empty(), "no build starts while the update installs");
+        release.send(()).unwrap();
+        while !runs.started().contains(&ws.root) && std::time::Instant::now() < deadline {
+            pass(&mut app);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.updates.installing(), "the update failed");
+        assert!(runs.started().contains(&ws.root), "the build starts once the update failed");
+        app.runs.stop_all();
     }
 
     /// A build's question asks for attention while the window is hidden, when only `App::logic`

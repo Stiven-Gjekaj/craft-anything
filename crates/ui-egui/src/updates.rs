@@ -85,7 +85,12 @@ impl Updates {
         });
     }
 
-    fn install_using(&mut self, ctx: &egui::Context, install: impl FnOnce() -> Result<self_update::Restart, String> + Send + 'static) {
+    /// Whether an update is downloading, installing or about to restart the app.
+    pub(crate) fn installing(&self) -> bool {
+        self.installing
+    }
+
+    pub(crate) fn install_using(&mut self, ctx: &egui::Context, install: impl FnOnce() -> Result<self_update::Restart, String> + Send + 'static) {
         self.installing = true;
         self.message = tr("Downloading and verifying the update…");
         let (tx, rx) = channel();
